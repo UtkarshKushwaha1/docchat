@@ -103,8 +103,6 @@ Built with Claude Code (the coding agent). The app itself calls Gemini. The agen
 
 3. **Too much trust in a provider feature.** The first version got its citations from the original LLM provider's built-in citations API and treated "has a citation" as "is grounded". Switching to Gemini, which has no such feature, made it clear that the server itself has to check every quote. That check now lives in `verifyAnswer`, with unit tests that make sure a changed number (`250` vs `220`) is rejected.
 
-## Demo
+## The decision I'd defend hardest
 
-_Link to the demo video goes here._
-
-**The decision I'd defend hardest:** _to fill in._
+_to fill in._

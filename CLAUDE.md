@@ -38,4 +38,7 @@ Run `npm run typecheck` and `npm test` before saying a change is done. Typecheck
 - TypeScript strict, ESM, `.ts` import extensions (tsx runs sources directly).
 - Errors meant for the user are thrown as `HttpError(status, message)` with plain-language messages.
 - Keep chunking line-aware. A table row is never split, and a chunk that starts mid-table repeats the header row. Tests live in `apps/api/src/ingest/ingest.test.ts`. Add a test there when you change parsing or chunking.
+- Greetings and small talk ("hi", "thanks", "what can you do?") are detected in `rag/smalltalk.ts` and get a fixed reply with no retrieval and no LLM call. Keep its patterns whole-message only, so real questions are never swallowed.
+- Gemini usage is counted per model per Pacific-time day in `llm_usage` (`lib/usage.ts`), because Gemini reports no remaining quota on success. A per-day 429 supplies the real limit and reset time. The app runs on each user's own free key; don't add billing-dependent features.
+- Answers are Markdown. The prompt asks for structure (headings, bullets, tables), and the web renders it with `react-markdown`, citations as `[n](#cite-n)` links.
 - LLM: Google Gemini via `@google/genai` (`lib/llm.ts`). Model `gemini-3.8-flash` (`GEMINI_MODEL`), falling back through `GEMINI_FALLBACK_MODELS` on 429/5xx. All calls use JSON-schema structured output validated with zod, at temperature 0.
