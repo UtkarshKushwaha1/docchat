@@ -7,6 +7,7 @@ import { HttpError, uuidParam } from "../lib/http.ts";
 import { llmErrorMessage, ModelRefusal } from "../lib/llm.ts";
 import { answerQuestion, type HistoryTurn, type Segment, type Source } from "../rag/answer.ts";
 import { retrieve } from "../rag/retrieve.ts";
+import { smallTalkKind, smallTalkReply } from "../rag/smalltalk.ts";
 
 export const chatRouter = Router();
 
@@ -153,57 +154,72 @@ chatRouter.post("/:id/messages", askLimiter, async (req, res) => {
   let sources: Source[] = [];
 
   try {
-    // For follow-ups ("what about last year?") the previous question carries the topic.
-    const lastUserQ = [...cleanHistory].reverse().find((h) => h.role === "user")?.content;
-    const retrievalQuery = lastUserQ ? `${lastUserQ}\n${content}` : content;
-    send("status", { stage: "searching" });
-    const retrieval = await retrieve(userId, retrievalQuery, documentIds);
-
-    // Only verified content is ever sent to the client.
-    const announced = new Set<number>();
-    const emit = (seg: Segment, srcs: Source[]) => {
-      send("segment", {});
-      send("delta", { text: seg.text });
-      for (const n of seg.cites) {
-        send("citation", { source: srcs[n - 1], isNew: !announced.has(n) });
-        announced.add(n);
-      }
-    };
-
-    const weak = retrieval.topSimilarity < config.minSimilarity && retrieval.keywordHits === 0;
-    if (retrieval.chunks.length === 0 || weak) {
-      // Nothing relevant: refuse without asking the model, so it has nothing to make things up from.
-      status = "not_found";
-      segments = [{ text: NOT_FOUND_TEXT, cites: [] }];
-      emit(segments[0], []);
-    } else {
-      send("status", {
-        stage: "reading",
-        passages: retrieval.chunks.length,
-        documents: new Set(retrieval.chunks.map((c) => c.documentId)).size,
-      });
-      send("status", { stage: "writing" });
-      let streamed = 0;
-      const result = await answerQuestion(
-        content,
-        retrieval.chunks,
-        cleanHistory,
-        (seg, v) => {
-          streamed++;
-          emit(seg, v.sources);
-        },
-        abort.signal,
+    const smallTalk = smallTalkKind(content);
+    if (smallTalk) {
+      // "hi", "thanks", "what can you do?": a fixed reply, no search and no model call.
+      const { rows: docs } = await query<{ name: string; suggested: string[] | null }>(
+        `SELECT d.name, v.suggested_questions AS suggested
+           FROM documents d JOIN document_versions v ON v.id = d.current_version_id
+          WHERE d.user_id = $1 AND ($2::uuid[] IS NULL OR d.id = ANY($2::uuid[]))
+          ORDER BY d.updated_at DESC`,
+        [userId, documentIds?.length ? documentIds : null],
       );
-      segments = result.segments;
-      sources = result.sources;
-      if (!result.found || sources.length === 0) {
-        // No verified citation means no passage supports the answer: present it as "not found".
+      segments = [{ text: smallTalkReply(smallTalk, docs.map((d) => ({ name: d.name, suggestedQuestions: d.suggested ?? [] }))), cites: [] }];
+      send("segment", {});
+      send("delta", { text: segments[0].text });
+    } else {
+      // For follow-ups ("what about last year?") the previous question carries the topic.
+      const lastUserQ = [...cleanHistory].reverse().find((h) => h.role === "user" && !smallTalkKind(h.content))?.content;
+      const retrievalQuery = lastUserQ ? `${lastUserQ}\n${content}` : content;
+      send("status", { stage: "searching" });
+      const retrieval = await retrieve(userId, retrievalQuery, documentIds);
+
+      // Only verified content is ever sent to the client.
+      const announced = new Set<number>();
+      const emit = (seg: Segment, srcs: Source[]) => {
+        send("segment", {});
+        send("delta", { text: seg.text });
+        for (const n of seg.cites) {
+          send("citation", { source: srcs[n - 1], isNew: !announced.has(n) });
+          announced.add(n);
+        }
+      };
+
+      const weak = retrieval.topSimilarity < config.minSimilarity && retrieval.keywordHits === 0;
+      if (retrieval.chunks.length === 0 || weak) {
+        // Nothing relevant: refuse without asking the model, so it has nothing to make things up from.
         status = "not_found";
-        if (result.found || !segments.some((s) => s.text.trim())) {
-          segments = [{ text: result.found ? UNVERIFIED_TEXT : NOT_FOUND_TEXT, cites: [] }];
-          sources = [];
-          if (streamed) send("reset", {});
-          emit(segments[0], []);
+        segments = [{ text: NOT_FOUND_TEXT, cites: [] }];
+        emit(segments[0], []);
+      } else {
+        send("status", {
+          stage: "reading",
+          passages: retrieval.chunks.length,
+          documents: new Set(retrieval.chunks.map((c) => c.documentId)).size,
+        });
+        send("status", { stage: "writing" });
+        let streamed = 0;
+        const result = await answerQuestion(
+          content,
+          retrieval.chunks,
+          cleanHistory,
+          (seg, v) => {
+            streamed++;
+            emit(seg, v.sources);
+          },
+          abort.signal,
+        );
+        segments = result.segments;
+        sources = result.sources;
+        if (!result.found || sources.length === 0) {
+          // No verified citation means no passage supports the answer: present it as "not found".
+          status = "not_found";
+          if (result.found || !segments.some((s) => s.text.trim())) {
+            segments = [{ text: result.found ? UNVERIFIED_TEXT : NOT_FOUND_TEXT, cites: [] }];
+            sources = [];
+            if (streamed) send("reset", {});
+            emit(segments[0], []);
+          }
         }
       }
     }
