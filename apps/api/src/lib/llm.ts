@@ -1,6 +1,7 @@
 import { ApiError, GoogleGenAI, ThinkingLevel, type GenerateContentResponse } from "@google/genai";
 import { z } from "zod";
 import { config } from "../config.ts";
+import { exhaustedModels, parseQuotaError, recordQuotaHit, recordSuccess } from "./usage.ts";
 
 /** Primary model first; the others are used only while it is overloaded or unavailable. */
 export const MODELS = [config.geminiModel, ...config.geminiFallbackModels.filter((m) => m !== config.geminiModel)];
@@ -12,18 +13,17 @@ export const genai = new GoogleGenAI({
 
 const TRANSIENT = new Set([429, 500, 503, 504]);
 
-/** Models whose daily quota is used up, and until when to skip them (no point retrying for hours). */
-const exhaustedUntil = new Map<string, number>();
-const SKIP_MS = 60 * 60 * 1000;
-
-function noteFailure(model: string, err: ApiError) {
-  if (err.status === 429 && /per ?day/i.test(err.message)) exhaustedUntil.set(model, Date.now() + SKIP_MS);
+/** A per-day 429 marks the model as out until Gemini's reset (persisted, so restarts remember it). */
+async function noteFailure(model: string, err: ApiError) {
+  if (err.status !== 429) return;
+  const q = parseQuotaError(err.message);
+  if (q.perDay) await recordQuotaHit(model, q.limit, q.retrySeconds);
 }
 
 /** Models to try now: the ones not known to be out of daily quota (all of them if every one is). */
-function availableModels() {
-  const now = Date.now();
-  const ok = MODELS.filter((m) => (exhaustedUntil.get(m) ?? 0) <= now);
+async function availableModels() {
+  const out = await exhaustedModels();
+  const ok = MODELS.filter((m) => !out.has(m));
   return ok.length ? ok : MODELS;
 }
 
@@ -61,13 +61,14 @@ function callModel(model: string, opts: JsonRequest<z.ZodType>) {
  */
 export async function generateJson<T extends z.ZodType>(opts: JsonRequest<T>): Promise<z.infer<T>> {
   let response: GenerateContentResponse | undefined;
-  const models = availableModels();
+  const models = await availableModels();
   for (const [i, model] of models.entries()) {
     try {
       response = await callModel(model, opts);
+      void recordSuccess(model);
       break;
     } catch (err) {
-      if (err instanceof ApiError) noteFailure(model, err);
+      if (err instanceof ApiError) await noteFailure(model, err);
       const last = i === models.length - 1;
       if (last || opts.signal?.aborted || !(err instanceof ApiError) || !TRANSIENT.has(err.status)) throw err;
       console.warn(`[llm] ${model} unavailable (${err.status}); trying ${models[i + 1]}`);
@@ -92,7 +93,7 @@ const BLOCKED = ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATIO
  * (overload / quota); once text is flowing we never switch models mid-answer.
  */
 export async function streamJson(opts: JsonRequest<z.ZodType>, onText: (soFar: string) => void): Promise<string> {
-  const models = availableModels();
+  const models = await availableModels();
   for (const [i, model] of models.entries()) {
     let stream: AsyncGenerator<GenerateContentResponse>;
     let first: IteratorResult<GenerateContentResponse>;
@@ -110,8 +111,9 @@ export async function streamJson(opts: JsonRequest<z.ZodType>, onText: (soFar: s
         },
       });
       first = await stream.next();
+      void recordSuccess(model);
     } catch (err) {
-      if (err instanceof ApiError) noteFailure(model, err);
+      if (err instanceof ApiError) await noteFailure(model, err);
       const last = i === models.length - 1;
       if (last || opts.signal?.aborted || !(err instanceof ApiError) || !TRANSIENT.has(err.status)) throw err;
       console.warn(`[llm] ${model} unavailable (${err.status}); trying ${models[i + 1]}`);

@@ -21,6 +21,8 @@ export const config = {
   geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.8-flash",
   /** Comma-separated; used only while the primary model is overloaded. */
   geminiFallbackModels: (process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3.7-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",").map((m) => m.trim()).filter(Boolean),
+  /** Assumed free-tier requests per model per day until a 429 from Gemini reports the real limit. */
+  geminiDailyLimit: Number(process.env.GEMINI_DAILY_LIMIT ?? 20),
   storageDir: path.resolve(process.env.STORAGE_DIR ?? "./storage"),
   modelCacheDir: path.resolve(process.env.MODEL_CACHE_DIR ?? "./.model-cache"),
   /** Below this cosine similarity for the best passage, we refuse to answer without calling the LLM. */
