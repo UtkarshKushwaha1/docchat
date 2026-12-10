@@ -105,4 +105,18 @@ Built with Claude Code (the coding agent). The app itself calls Gemini. The agen
 
 ## The decision I'd defend hardest
 
-_to fill in._
+**Citations are checked by the server before they're shown, not trusted from the model.**
+
+The brief says a wrong answer is worse than no answer. A citation only proves something if someone has checked it, so I don't let the model's citations reach the user unchecked. Gemini has to return structured JSON in which every sentence carries the passage it came from and a quote copied word for word from that passage. The server checks that the quote really appears in that passage, ignoring only case, spacing and quote marks. It deletes any sentence whose quotes all fail. If nothing verified is left, the user gets "I couldn't find this in your documents" instead. If search finds nothing relevant in the first place, the model isn't called at all.
+
+This happens while the answer streams. Each sentence is checked as soon as it's complete, so the browser never receives an unchecked claim.
+
+The cost is real:
+- Answers stream a sentence at a time instead of a word at a time.
+- A correct sentence is sometimes dropped because the model paraphrased instead of quoting.
+
+I chose "sometimes says less" over "sometimes says something false".
+
+The check also has a limit. It proves the quoted text exists, not that it fully supports the sentence, so a real quote attached to an overstated claim can still get through. The next step would be a second, cheap check that asks whether the quote actually supports the sentence. I left it out to keep the app free and fast.
+
+The decision proved itself during the build: my first version trusted the citations the provider returned, and checking them is what caught the problem (see "Where the AI was wrong", item 3). I'd make the same call again. For a document Q&A tool, people should be able to trust that everything it shows them is backed by the document.
