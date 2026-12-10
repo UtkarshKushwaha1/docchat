@@ -62,6 +62,24 @@ export interface Conversation {
   updatedAt: string;
 }
 
+export interface ModelUsage {
+  model: string;
+  used: number;
+  limit: number;
+  limitConfirmed: boolean;
+  remaining: number;
+  exhausted: boolean;
+}
+
+export interface Usage {
+  models: ModelUsage[];
+  used: number;
+  limit: number;
+  remaining: number;
+  limitReached: boolean;
+  resetsAt: string;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -119,6 +137,8 @@ export const api = {
       xhr.send(form);
     }),
   deleteDocument: (id: string) => request(`/documents/${id}`, { method: "DELETE" }),
+
+  usage: () => request<{ usage: Usage }>("/usage"),
 
   conversations: () => request<{ conversations: Conversation[] }>("/conversations"),
   createConversation: () => request<{ conversation: Conversation }>("/conversations", { method: "POST" }),

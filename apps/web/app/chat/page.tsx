@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, LogOut, Menu, PanelLeftOpen, Paperclip, Square, Upload } from "lucide-react";
+import { ArrowUp, Gauge, LogOut, Menu, PanelLeftOpen, Paperclip, Settings, Square, Upload } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,7 +11,8 @@ import { BlurText } from "@/components/ui/BlurText";
 import { Logo } from "@/components/ui/Logo";
 import { SpotlightCard } from "@/components/ui/SpotlightCard";
 import { UploadFlow } from "@/components/upload/UploadFlow";
-import { api, ApiError, ask, type AskStatus, type Conversation, type DocumentInfo, type Message, type Source } from "@/lib/api";
+import { SettingsModal, usageColor, useResetsIn } from "@/components/SettingsModal";
+import { api, ApiError, ask, type AskStatus, type Conversation, type DocumentInfo, type Message, type Source, type Usage } from "@/lib/api";
 
 /** Client-side extras: a stable render key across the streaming → saved swap, and whether to animate. */
 type UIMessage = Message & { uiKey?: string; animated?: boolean };
@@ -38,6 +39,9 @@ export default function ChatApp() {
   const [replaceTarget, setReplaceTarget] = useState<DocumentInfo | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState<false | "usage" | "account">(false);
+  const resetsIn = useResetsIn(usage?.resetsAt);
   const scroller = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -52,6 +56,10 @@ export default function ChatApp() {
   );
 
   const loadDocuments = useCallback(() => api.documents().then((r) => setDocuments(r.documents)).catch(handleError), [handleError]);
+  const loadUsage = useCallback(() => api.usage().then((r) => setUsage(r.usage)).catch(() => {}), []);
+  useEffect(() => {
+    if (email) void loadUsage();
+  }, [email, loadUsage]);
   const loadConversations = useCallback(() => api.conversations().then((r) => setConversations(r.conversations)).catch(handleError), [handleError]);
 
   useEffect(() => {
@@ -127,6 +135,7 @@ export default function ChatApp() {
   }
 
   async function deleteConversation(id: string) {
+    setConversations((cs) => cs.filter((c) => c.id !== id)); // remove right away so the row animates out
     await api.deleteConversation(id).catch(handleError);
     if (activeId === id) await openConversation(null);
     void loadConversations();
@@ -228,6 +237,7 @@ export default function ChatApp() {
       setStreaming(null);
       setStatus([]);
       void loadConversations();
+      void loadUsage();
     }
   }
 
@@ -275,6 +285,7 @@ export default function ChatApp() {
       onDeleteDocument={deleteDocument}
       onAsk={(q, id) => void send(q, id)}
       onLogout={logout}
+      onSettings={() => setSettingsOpen("account")}
       onClose={() => setMenuOpen(false)}
       onCollapse={() => setCollapsed(true)}
     />
@@ -324,6 +335,22 @@ export default function ChatApp() {
             )}
           </AnimatePresence>
           <h1 className="min-w-0 flex-1 truncate text-sm text-neutral-300">{title}</h1>
+          {usage && (
+            <button
+              onClick={() => setSettingsOpen("usage")}
+              title="Usage limits"
+              className="hidden items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white sm:inline-flex"
+            >
+              <Gauge size={13} />
+              <span className="tabular-nums">{usage.limitReached ? "Limit reached" : `${usage.remaining} left today`}</span>
+              <span className="h-1 w-10 overflow-hidden rounded-full bg-white/10">
+                <span className={`block h-full rounded-full transition-[width,background-color] duration-700 ${usageColor(usage.used, usage.limit)}`} style={{ width: `${usage.limit ? Math.min(100, (usage.used / usage.limit) * 100) : 0}%` }} />
+              </span>
+            </button>
+          )}
+          <button onClick={() => setSettingsOpen("account")} aria-label="Settings" title="Settings" className="rounded-lg p-1.5 text-neutral-400 transition hover:bg-white/10 hover:text-white">
+            <Settings size={15} />
+          </button>
           <button onClick={logout} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white">
             <LogOut size={13} /> Log out
           </button>
@@ -420,6 +447,22 @@ export default function ChatApp() {
                 </motion.p>
               )}
             </AnimatePresence>
+            <AnimatePresence>
+              {usage?.limitReached && (
+                <motion.button
+                  type="button"
+                  onClick={() => setSettingsOpen("usage")}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 6 }}
+                  className="mb-2 flex w-full items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-left text-xs text-neutral-300 transition hover:bg-white/[0.07]"
+                >
+                  <Gauge size={14} className="shrink-0" />
+                  <span className="flex-1">Daily Gemini limit reached. Answers resume in {resetsIn}; documents and search still work.</span>
+                  <span className="text-neutral-500">Details</span>
+                </motion.button>
+              )}
+            </AnimatePresence>
             {scopeNames.length > 0 && (
               <p className="mb-2 truncate px-1 text-xs text-neutral-500">
                 Only searching <span className="text-neutral-300">{scopeNames.join(", ")}</span>
@@ -491,8 +534,22 @@ export default function ChatApp() {
           setUploadOpen(false);
           setReplaceTarget(null);
         }}
-        onChanged={loadDocuments}
+        onChanged={() => {
+          void loadDocuments();
+          void loadUsage();
+        }}
         onAsk={(q, id) => void send(q, id)}
+      />
+
+      <SettingsModal
+        open={settingsOpen !== false}
+        initialTab={settingsOpen || "account"}
+        onClose={() => setSettingsOpen(false)}
+        email={email}
+        usage={usage}
+        stats={{ documents: documents.length, chats: conversations.length }}
+        onRefresh={loadUsage}
+        onLogout={logout}
       />
     </div>
   );

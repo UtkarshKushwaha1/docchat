@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ExternalLink, FileText, Loader2, LogOut, MessageSquare, PanelLeftClose, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ChevronDown, ExternalLink, Settings, FileText, Loader2, LogOut, MessageSquare, PanelLeftClose, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 import type { Conversation, DocumentInfo } from "@/lib/api";
@@ -22,6 +22,7 @@ interface Props {
   onDeleteDocument: (doc: DocumentInfo) => Promise<void>;
   onAsk: (question: string, documentId: string) => void;
   onLogout: () => void;
+  onSettings: () => void;
   onClose?: () => void;
   /** Desktop: hide the sidebar. */
   onCollapse?: () => void;
@@ -67,6 +68,7 @@ export function Sidebar(props: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [confirmChat, setConfirmChat] = useState<string | null>(null);
 
   const toggleScope = (id: string) => {
     const next = new Set(scope);
@@ -109,28 +111,45 @@ export function Sidebar(props: Props) {
         <SectionTitle>Chats</SectionTitle>
         {conversations.length === 0 && <p className="px-2 py-1 text-xs text-neutral-600">No chats yet.</p>}
         <ul className="space-y-px">
-          {conversations.map((c) => (
-            <li key={c.id} className="group relative">
-              {activeId === c.id && <motion.div layoutId="active-chat" className="absolute inset-0 rounded-lg bg-white/[0.08]" transition={{ type: "spring", stiffness: 400, damping: 34 }} />}
-              <div className="relative flex items-center">
-                <button
-                  onClick={() => props.onOpenChat(c.id)}
-                  className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition ${activeId === c.id ? "text-white" : "text-neutral-400 hover:text-white"}`}
-                  title={c.title}
-                >
-                  <MessageSquare size={13} className="shrink-0 opacity-60" />
-                  <span className="truncate">{c.title}</span>
-                </button>
-                <button
-                  onClick={() => props.onDeleteChat(c.id)}
-                  className="mr-1 rounded p-1 text-neutral-500 opacity-0 transition hover:text-white group-hover:opacity-100"
-                  aria-label="Delete chat"
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </li>
-          ))}
+          <AnimatePresence initial={false}>
+            {conversations.map((c) => (
+              <motion.li
+                key={c.id}
+                layout
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}
+                className="group relative"
+              >
+                {activeId === c.id && <motion.div layoutId="active-chat" className="absolute inset-0 rounded-lg bg-white/[0.08]" transition={{ type: "spring", stiffness: 400, damping: 34 }} />}
+                <AnimatePresence mode="wait" initial={false}>
+                  {confirmChat === c.id ? (
+                    <InlineConfirm
+                      key="confirm"
+                      label="Delete this chat?"
+                      onConfirm={() => {
+                        setConfirmChat(null);
+                        props.onDeleteChat(c.id);
+                      }}
+                      onCancel={() => setConfirmChat(null)}
+                    />
+                  ) : (
+                    <motion.div key="row" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }} className="relative flex items-center">
+                      <button
+                        onClick={() => props.onOpenChat(c.id)}
+                        className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition ${activeId === c.id ? "text-white" : "text-neutral-400 hover:text-white"}`}
+                        title={c.title}
+                      >
+                        <MessageSquare size={13} className="shrink-0 opacity-60" />
+                        <span className="truncate">{c.title}</span>
+                      </button>
+                      <RowDeleteButton label={`Delete chat "${c.title}"`} visible={activeId === c.id} onClick={() => setConfirmChat(c.id)} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </motion.li>
+            ))}
+          </AnimatePresence>
         </ul>
 
         <div className="mt-6 flex items-center justify-between pr-1">
@@ -162,7 +181,7 @@ export function Sidebar(props: Props) {
                   initial={{ opacity: 0, y: -6 }}
                   animate={{ opacity: deleting === doc.id ? 0.4 : 1, y: 0 }}
                   exit={{ opacity: 0, height: 0 }}
-                  className={`overflow-hidden rounded-xl border transition-colors ${open ? "border-white/10 bg-white/[0.03]" : "border-transparent hover:bg-white/[0.04]"}`}
+                  className={`group overflow-hidden rounded-xl border transition-colors ${open ? "border-white/10 bg-white/[0.03]" : "border-transparent hover:bg-white/[0.04]"}`}
                 >
                   <div className="flex items-start gap-2 px-2 py-2">
                     <button
@@ -183,15 +202,48 @@ export function Sidebar(props: Props) {
                         <DocStatus doc={doc} />
                       </div>
                     </button>
+                    <RowDeleteButton label={`Delete ${doc.name}`} visible={open || confirmDelete === doc.id} onClick={() => setConfirmDelete(confirmDelete === doc.id ? null : doc.id)} className="mt-0.5" />
                     <button
                       onClick={() => setExpanded(open ? null : doc.id)}
                       aria-expanded={open}
                       aria-label={open ? `Hide details for ${doc.name}` : `Show details for ${doc.name}`}
-                      className="-mr-1 shrink-0 rounded-md p-1 text-neutral-500 transition hover:bg-white/10 hover:text-white"
+                      className="-mr-1 mt-0.5 shrink-0 rounded-md p-1 text-neutral-500 transition hover:bg-white/10 hover:text-white"
                     >
                       <ChevronDown size={14} className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
                     </button>
                   </div>
+
+                  <AnimatePresence initial={false}>
+                    {confirmDelete === doc.id && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="overflow-hidden"
+                      >
+                        <div className="mx-2 mb-2 rounded-lg border border-red-500/30 bg-red-500/[0.06] p-2.5 text-xs">
+                          <p className="leading-relaxed text-neutral-300">Delete <span className="font-medium text-white">{doc.name}</span>? This removes the file, every version, its index and any answers that quoted it. It can&apos;t be undone.</p>
+                          <div className="mt-2 flex gap-1.5">
+                            <button
+                              onClick={async () => {
+                                setConfirmDelete(null);
+                                setDeleting(doc.id);
+                                await props.onDeleteDocument(doc);
+                                setDeleting(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-red-500 px-2 py-1 font-medium text-white transition hover:bg-red-400"
+                            >
+                              <Trash2 size={11} /> Delete permanently
+                            </button>
+                            <button onClick={() => setConfirmDelete(null)} className="rounded-md px-2 py-1 text-neutral-400 transition hover:bg-white/10 hover:text-white">
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   <AnimatePresence initial={false}>
                     {open && (
@@ -242,27 +294,6 @@ export function Sidebar(props: Props) {
                               <Trash2 size={11} /> Delete
                             </button>
                           </div>
-                          {confirmDelete === doc.id && (
-                            <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} className="rounded-lg border border-white/20 bg-black p-2.5">
-                              <p className="leading-relaxed text-neutral-400">Removes the file, every version, its index and any answers that quoted it. This can't be undone.</p>
-                              <div className="mt-2 flex gap-1.5">
-                                <button
-                                  onClick={async () => {
-                                    setConfirmDelete(null);
-                                    setDeleting(doc.id);
-                                    await props.onDeleteDocument(doc);
-                                    setDeleting(null);
-                                  }}
-                                  className="rounded-md bg-white px-2 py-1 font-medium text-black"
-                                >
-                                  Delete permanently
-                                </button>
-                                <button onClick={() => setConfirmDelete(null)} className="px-2 py-1 text-neutral-500 hover:text-white">
-                                  Cancel
-                                </button>
-                              </div>
-                            </motion.div>
-                          )}
                         </div>
                       </motion.div>
                     )}
@@ -279,6 +310,9 @@ export function Sidebar(props: Props) {
         <span className="min-w-0 flex-1 truncate text-xs text-neutral-400" title={email}>
           {email}
         </span>
+        <button onClick={props.onSettings} aria-label="Settings" title="Settings" className="rounded-lg p-1.5 text-neutral-400 transition hover:bg-white/10 hover:text-white">
+          <Settings size={14} />
+        </button>
         <button onClick={props.onLogout} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white" title="Log out">
           <LogOut size={13} /> Log out
         </button>
@@ -289,4 +323,43 @@ export function Sidebar(props: Props) {
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h2 className="mb-1.5 px-2 text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-600">{children}</h2>;
+}
+
+/** Trash icon for a sidebar row: shown on hover/focus on desktop, always on touch screens. */
+function RowDeleteButton({ label, onClick, visible, className = "" }: { label: string; onClick: () => void; visible?: boolean; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title="Delete"
+      className={`shrink-0 rounded-md p-1 text-neutral-500 transition hover:bg-red-500/15 hover:text-red-400 focus-visible:opacity-100 ${
+        visible ? "opacity-100" : "opacity-100 md:opacity-0 md:group-hover:opacity-100"
+      } ${className}`}
+    >
+      <Trash2 size={13} />
+    </button>
+  );
+}
+
+/** Replaces a chat row with "Delete this chat? Delete / Cancel" (no browser dialog). */
+function InlineConfirm({ label, onConfirm, onCancel }: { label: string; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, x: 8 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={{ opacity: 0, x: -8 }}
+      transition={{ duration: 0.14 }}
+      className="relative flex items-center gap-1 rounded-lg bg-red-500/[0.08] px-2 py-1 text-xs"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
+    >
+      <span className="flex-1 truncate text-neutral-300">{label}</span>
+      <button autoFocus onClick={onConfirm} className="rounded-md bg-red-500 px-2 py-0.5 font-medium text-white transition hover:bg-red-400">
+        Delete
+      </button>
+      <button onClick={onCancel} className="rounded-md px-1.5 py-0.5 text-neutral-400 transition hover:bg-white/10 hover:text-white">
+        Cancel
+      </button>
+    </motion.div>
+  );
 }

@@ -1,8 +1,9 @@
 "use client";
 
-import { AlertCircle, Check, ChevronDown, ExternalLink, History, Quote, SearchX, X } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, Copy, ExternalLink, History, Quote, SearchX, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { Fragment, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { AnswerMarkdown, segmentsToMarkdown } from "./AnswerMarkdown";
 import type { AskStatus, Message, Source } from "@/lib/api";
 import { ShinyText } from "../ui/ShinyText";
 
@@ -32,15 +33,6 @@ function useRevealClock(enabled: boolean) {
     }
     return d;
   };
-}
-
-/** Split into **bold** runs, then into words and whitespace. */
-function tokens(text: string) {
-  return text.split(/(\*\*[^*]+\*\*)/g).flatMap((run) => {
-    const bold = run.startsWith("**") && run.endsWith("**") && run.length > 4;
-    const body = bold ? run.slice(2, -2) : run;
-    return body.split(/(\s+)/).filter(Boolean).map((t) => ({ t, bold }));
-  });
 }
 
 interface Props {
@@ -84,45 +76,45 @@ export function AnswerView({ message, animate = false, streaming = false, status
       )}
 
       {hasText && (
-        <div className="whitespace-pre-wrap text-[15.5px] leading-[1.75] text-neutral-200">
-          {segments.map((seg, si) => (
-            <Fragment key={si}>
-              {tokens(seg.text).map(({ t, bold }, ti) => {
-                if (/^\s+$/.test(t)) return t;
-                const d = delayFor(`${si}:${ti}`);
-                const cls = `${d !== undefined ? "word-in" : ""} ${bold ? "font-semibold text-white" : ""}`;
-                return (
-                  <span key={ti} className={cls} style={d !== undefined ? { animationDelay: `${d}ms` } : undefined}>
-                    {t}
-                  </span>
-                );
-              })}
-              {seg.cites.map((n) => {
-                const s = bySource.get(n);
-                const d = delayFor(`${si}:cite:${n}`, 60);
-                return (
-                  <button
-                    key={n}
-                    onClick={() => s && onSelectSource(s)}
-                    title={s ? `${s.documentName}${pageLabel(s) ? ` · ${pageLabel(s)}` : ""}` : undefined}
-                    style={d !== undefined ? { animationDelay: `${d}ms` } : undefined}
-                    className={`${d !== undefined ? "pop-in" : ""} relative -top-[3px] mx-[3px] inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md px-1 align-middle font-mono text-[10px] font-semibold transition ${
-                      activeSource === n ? "bg-white text-black" : "bg-white/12 text-white hover:bg-white/25"
-                    }`}
-                  >
-                    {n}
-                  </button>
-                );
-              })}
-            </Fragment>
-          ))}
-          {streaming && <span className="caret ml-1 inline-block h-[1.05em] w-[2px] translate-y-[3px] bg-white" />}
+        <div className={`relative ${streaming ? "md-streaming" : ""}`}>
+          <AnswerMarkdown
+            markdown={segmentsToMarkdown(segments)}
+            sources={bySource}
+            activeSource={activeSource}
+            onSelectSource={onSelectSource}
+            delayFor={delayFor}
+          />
         </div>
       )}
 
       {!streaming && message.sources.length > 0 && (
         <References sources={message.sources} activeSource={activeSource} onSelectSource={onSelectSource} delay={animate ? 0.2 : 0} />
       )}
+
+      {!streaming && message.status === "answered" && hasText && <AnswerActions text={segments.map((s) => s.text).join("")} />}
+    </div>
+  );
+}
+
+/** Copy the answer's Markdown (without citation numbers), as ChatGPT's copy button does. */
+function AnswerActions({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mt-3 flex items-center gap-1 opacity-60 transition group-hover/answer:opacity-100">
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard.writeText(text.trim()).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-neutral-500 transition hover:bg-white/10 hover:text-white"
+        aria-label="Copy answer"
+      >
+        {copied ? <Check size={13} /> : <Copy size={13} />}
+        {copied ? "Copied" : "Copy"}
+      </button>
     </div>
   );
 }
