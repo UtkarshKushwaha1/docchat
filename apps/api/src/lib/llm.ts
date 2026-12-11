@@ -30,6 +30,55 @@ async function availableModels() {
 /** The model declined (safety filter / blocked prompt) rather than answering. */
 export class ModelRefusal extends Error {}
 
+/** The model didn't respond in time. Overloaded models sometimes hang instead of returning 503. */
+export class ModelTimeout extends Error {}
+
+/** Time allowed before a model must start answering; past it, the next model is tried. */
+const FIRST_CHUNK_MS = 20_000;
+/** Longest pause allowed between streamed chunks once an answer is flowing. */
+const STALL_MS = 30_000;
+/** Time allowed for a whole non-streamed call (document summaries). */
+const CALL_MS = 45_000;
+
+/**
+ * An abort controller for one model attempt: aborts when the caller's signal does, or on timeout.
+ * `race` rejects with ModelTimeout after `ms` even if the SDK ignores the abort.
+ */
+export function attempt(parent?: AbortSignal) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(parent?.reason);
+  parent?.addEventListener("abort", onAbort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    signal: controller.signal,
+    race<T>(work: Promise<T>, ms: number): Promise<T> {
+      clearTimeout(timer);
+      return Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new ModelTimeout(`No response within ${ms / 1000}s`));
+          }, ms);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    },
+    done() {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+/** Errors worth trying the next model for: overload, quota, server errors, and hangs. */
+function shouldFallBack(err: unknown) {
+  return err instanceof ModelTimeout || (err instanceof ApiError && TRANSIENT.has(err.status));
+}
+
+function describe(err: unknown) {
+  return err instanceof ModelTimeout ? "timed out" : err instanceof ApiError ? String(err.status) : "error";
+}
+
 type Contents = Parameters<typeof genai.models.generateContent>[0]["contents"];
 
 interface JsonRequest<T extends z.ZodType> {
@@ -40,7 +89,7 @@ interface JsonRequest<T extends z.ZodType> {
   signal?: AbortSignal;
 }
 
-function callModel(model: string, opts: JsonRequest<z.ZodType>) {
+function callModel(model: string, opts: JsonRequest<z.ZodType>, signal: AbortSignal) {
   return genai.models.generateContent({
     model,
     contents: opts.contents,
@@ -50,7 +99,7 @@ function callModel(model: string, opts: JsonRequest<z.ZodType>) {
       responseJsonSchema: z.toJSONSchema(opts.schema),
       temperature: 0,
       thinkingConfig: { thinkingLevel: opts.thinking ?? ThinkingLevel.LOW },
-      abortSignal: opts.signal,
+      abortSignal: signal,
     },
   });
 }
@@ -63,15 +112,18 @@ export async function generateJson<T extends z.ZodType>(opts: JsonRequest<T>): P
   let response: GenerateContentResponse | undefined;
   const models = await availableModels();
   for (const [i, model] of models.entries()) {
+    const a = attempt(opts.signal);
     try {
-      response = await callModel(model, opts);
+      response = await a.race(callModel(model, opts, a.signal), CALL_MS);
       void recordSuccess(model);
       break;
     } catch (err) {
       if (err instanceof ApiError) await noteFailure(model, err);
       const last = i === models.length - 1;
-      if (last || opts.signal?.aborted || !(err instanceof ApiError) || !TRANSIENT.has(err.status)) throw err;
-      console.warn(`[llm] ${model} unavailable (${err.status}); trying ${models[i + 1]}`);
+      if (last || opts.signal?.aborted || !shouldFallBack(err)) throw err;
+      console.warn(`[llm] ${model} unavailable (${describe(err)}); trying ${models[i + 1]}`);
+    } finally {
+      a.done();
     }
   }
   if (!response) throw new Error("No model response.");
@@ -95,10 +147,11 @@ const BLOCKED = ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATIO
 export async function streamJson(opts: JsonRequest<z.ZodType>, onText: (soFar: string) => void): Promise<string> {
   const models = await availableModels();
   for (const [i, model] of models.entries()) {
+    const a = attempt(opts.signal);
     let stream: AsyncGenerator<GenerateContentResponse>;
     let first: IteratorResult<GenerateContentResponse>;
     try {
-      stream = await genai.models.generateContentStream({
+      const open = genai.models.generateContentStream({
         model,
         contents: opts.contents,
         config: {
@@ -107,16 +160,21 @@ export async function streamJson(opts: JsonRequest<z.ZodType>, onText: (soFar: s
           responseJsonSchema: z.toJSONSchema(opts.schema),
           temperature: 0,
           thinkingConfig: { thinkingLevel: opts.thinking ?? ThinkingLevel.LOW },
-          abortSignal: opts.signal,
+          abortSignal: a.signal,
         },
       });
-      first = await stream.next();
+      // One deadline covers opening the stream and receiving its first chunk.
+      [stream, first] = await a.race(
+        open.then(async (st) => [st, await st.next()] as const),
+        FIRST_CHUNK_MS,
+      );
       void recordSuccess(model);
     } catch (err) {
+      a.done();
       if (err instanceof ApiError) await noteFailure(model, err);
       const last = i === models.length - 1;
-      if (last || opts.signal?.aborted || !(err instanceof ApiError) || !TRANSIENT.has(err.status)) throw err;
-      console.warn(`[llm] ${model} unavailable (${err.status}); trying ${models[i + 1]}`);
+      if (last || opts.signal?.aborted || !shouldFallBack(err)) throw err;
+      console.warn(`[llm] ${model} unavailable (${describe(err)}); trying ${models[i + 1]}`);
       continue;
     }
     let text = "";
@@ -131,8 +189,17 @@ export async function streamJson(opts: JsonRequest<z.ZodType>, onText: (soFar: s
         onText(text);
       }
     };
-    if (!first.done) take(first.value);
-    for await (const chunk of stream) take(chunk);
+    try {
+      if (!first.done) take(first.value);
+      // Once text is flowing we never switch models mid-answer, but a stalled stream must not hang forever.
+      for (;;) {
+        const next = await a.race(stream.next(), STALL_MS);
+        if (next.done) break;
+        take(next.value);
+      }
+    } finally {
+      a.done();
+    }
     if (!text) throw new Error(`Empty response from the model (finish reason: ${finish ?? "unknown"}).`);
     return text;
   }
@@ -143,6 +210,7 @@ export async function streamJson(opts: JsonRequest<z.ZodType>, onText: (soFar: s
 export function llmErrorMessage(err: unknown): string {
   if (!config.geminiApiKey) return "The AI service isn't configured on this server (GEMINI_API_KEY is missing).";
   if (err instanceof ModelRefusal) return "The AI model declined to answer this question.";
+  if (err instanceof ModelTimeout) return "The AI service is overloaded and didn't respond in time. Please try again in a moment.";
   if (err instanceof ApiError) {
     if (err.status === 401 || err.status === 403 || /api key/i.test(err.message)) return "The AI service rejected our API key. Check GEMINI_API_KEY.";
     if (err.status === 429 && /per ?day/i.test(err.message)) return "The AI service's daily quota for this server is used up. Please try again later.";
